@@ -11,23 +11,24 @@
   libusb1,
   dart-sass,
   electron,
+  jq,
+  diffutils,
   makeWrapper,
-  nix-update-script,
 }:
 
 let
   yarn-berry = yarn-berry_4;
 
-  builtinSurfaces = {
-    elgato-stream-deck = fetchurl {
-      url = "https://s4.bitfocus.io/developer-module-builds/surface/elgato-stream-deck/v1.4.6-c7ea9961c73fc6bf184b563d03c64b5607312d8d/elgato-stream-deck-v1.4.6.tgz";
-      hash = "sha256-0zYgn2ao2yhy3CSlHbdqfV9YWWwUiQ5kibDjT4uqOn8=";
-    };
-    xkeys = fetchurl {
-      url = "https://s4.bitfocus.io/developer-module-builds/surface/xkeys/v1.0.2-876f00ee194faa57ec14468b7019bbaa516a9e6d/xkeys-v1.0.2.tgz";
-      hash = "sha256-LYJD0Wb90hIIs8AIiZoqLxxKtMWko9rryPSds9ZYCac=";
-    };
-  };
+  # copy of assets/builtin-surface-modules.json from src (reformatted for editorconfig),
+  # so that the pinned tarballs can never drift from the manifest the build checksums
+  builtinSurfacesManifest = ./builtin-surface-modules.json;
+  builtinSurfaces = lib.mapAttrs (
+    _: module:
+    fetchurl {
+      url = module.tarUrl;
+      sha256 = module.tarSha;
+    }
+  ) (lib.importJSON builtinSurfacesManifest);
 
   selectSystem =
     attrs:
@@ -53,7 +54,7 @@ stdenv.mkDerivation rec {
     hash = "sha256-Q5XQ/r4YYYqLk6YaSlBZqcqEH8nFmpqyzMf7/fMWX74=";
   };
 
-  passthru.updateScript = nix-update-script { };
+  passthru.updateScript = ./update.sh;
 
   postPatch = ''
     # patch out git calls to generate version strings.
@@ -86,6 +87,8 @@ stdenv.mkDerivation rec {
     python3
     yarn-berry
     makeWrapper
+    jq
+    diffutils
   ];
 
   buildInputs = [
@@ -122,11 +125,17 @@ stdenv.mkDerivation rec {
     substituteInPlace node_modules/sass-embedded/dist/lib/src/compiler-path.js \
         --replace-fail 'compilerCommand = (() => {' 'compilerCommand = (() => { return ["${lib.getExe dart-sass}"];'
 
+    # the build skips fetching the builtin surface modules when the cached checksum matches
+    # the manifest, so the pins must be for the very manifest in this src
+    diff <(jq --sort-keys . ${builtinSurfacesManifest}) <(jq --sort-keys . assets/builtin-surface-modules.json)
+
     # pre-populate builtin surface module cache to avoid network access during build
-    mkdir -p .cache/builtin-surfaces/elgato-stream-deck
-    tar -xzf ${builtinSurfaces.elgato-stream-deck} --strip-components=1 -C .cache/builtin-surfaces/elgato-stream-deck
-    mkdir -p .cache/builtin-surfaces/xkeys
-    tar -xzf ${builtinSurfaces.xkeys} --strip-components=1 -C .cache/builtin-surfaces/xkeys
+    ${lib.concatLines (
+      lib.mapAttrsToList (name: tarball: ''
+        mkdir -p .cache/builtin-surfaces/${name}
+        tar -xzf ${tarball} --strip-components=1 -C .cache/builtin-surfaces/${name}
+      '') builtinSurfaces
+    )}
     sha256sum assets/builtin-surface-modules.json | awk '{print $1}' > .cache/builtin-surfaces-checksum.txt
 
     yarn dist ${platform}
